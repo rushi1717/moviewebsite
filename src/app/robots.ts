@@ -14,8 +14,19 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: "*",
         allow: "/",
-        // Faceted/search URLs are an endless crawl space; the watchlist is per-device.
-        disallow: ["/api/", "/embed/", "/watchlist", "/search?"],
+        disallow: [
+          // Faceted/search URLs are an endless crawl space; the watchlist is per-device.
+          "/api/",
+          "/embed/",
+          "/watchlist",
+          "/search?",
+          // Googlebot finds TMDB image paths (e.g. /abc123.jpg) inside page data and requests
+          // them as pages, which produces 404s that each cost a full render.
+          "/*.jpg$",
+          // Thin pages with a huge number of URLs; about 4 in 10 crawler hits were /person/ pages.
+          // Remove this line if you want person pages indexed by Google.
+          "/person/",
+        ],
       },
       { userAgent: NOISY_BOTS, disallow: "/" },
     ],
