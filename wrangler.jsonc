@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "flickverse",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+    "html_handling": "none"
+  },
+
+  // Kept ONLY so the existing Durable Object class is not deleted by the deploy (it sits idle and costs
+  // nothing now that the queue is disabled in open-next.config.ts). The KV namespace was removed on purpose:
+  // the free plan allows just 1,000 KV writes/day and ISR caching exceeded that.
+  "durable_objects": {
+    "bindings": [{ "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] }],
+
+  "observability": { "enabled": true },
+
+  "vars": {
+    "DEFAULT_WATCH_REGION": "IN"
+  }
+}

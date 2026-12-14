@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+body {
+  background-color: #050809;
+  color: #e2e8f0;
+}
+
+@keyframes cv-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.cv-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.cv-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(16, 185, 129, 0.08) 45%,
+    rgba(6, 182, 212, 0.14) 50%,
+    rgba(16, 185, 129, 0.08) 55%,
+    transparent 100%
+  );
+  animation: cv-shimmer 1.6s infinite ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-shimmer::after {
+    animation: none;
+  }
+}
