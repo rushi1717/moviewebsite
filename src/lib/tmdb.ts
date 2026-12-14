@@ -178,7 +178,7 @@ export function describeError(err: unknown): string {
 
 // Last successful response per request. Used only if TMDB is unreachable.
 const lastGood = new Map<string, unknown>();
-const LAST_GOOD_LIMIT = 400;
+const LAST_GOOD_LIMIT = 30;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -212,7 +212,7 @@ async function tmdbFetch<T>(
         next: { revalidate },
         // Cloudflare edge cache (free, no KV/R2): identical TMDB calls are answered from cache.
         // Ignored outside Cloudflare.
-        cf: { cacheTtl: revalidate, cacheEverything: true },
+        cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": revalidate, "404": 3600, "500-599": 0 } },
       } as RequestInit);
 
       if (res.status === 404) throw new TmdbError(`TMDB 404 for ${endpoint}`, 404);
