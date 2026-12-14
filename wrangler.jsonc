@@ -4,7 +4,7 @@
   "main": "worker.ts",
   "compatibility_date": "2026-12-02",
   "compatibility_flags": ["nodejs_compat"],
-
+ 
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS",
