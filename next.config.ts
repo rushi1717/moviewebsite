@@ -2,13 +2,8 @@ import type { NextConfig } from "next";
 
 const isProd = process.env.NODE_ENV === "production";
 
-// 'unsafe-inline' is required for Next's inline hydration scripts unless you adopt nonce-based CSP
-// (which makes every page dynamic). JSON-LD blocks are not executed, so they are unaffected.
-
 const csp = [
   "default-src 'self'",
-  // Ad networks rotate script/creative domains, so a per-host allow-list silently breaks ads.
-  // Any https script is allowed; tighten again if you drop ads.
   "script-src 'self' 'unsafe-inline' https:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
@@ -32,7 +27,6 @@ const securityHeaders = [
     value:
       "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
   },
-  // allow-popups keeps window.opener for popups the page opens, which popunder ads need.
   { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
   { key: "X-DNS-Prefetch-Control", value: "on" },
   ...(isProd
@@ -49,18 +43,10 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
-  // Inlines the small (~11 KB) CSS file into the HTML, removing the render-blocking stylesheet request.
-  experimental: { inlineCss: true },
   allowedDevOrigins: ["10.95.165.249", "localhost", "127.0.0.1"],
   images: {
-    // TMDB already serves pre-sized variants, and optimising through Next would make the *server*
-    // fetch image.tmdb.org (fails where TMDB is blocked). A custom loader keeps fetching in the
-    // browser but still gives next/image a responsive srcset.
     loader: "custom",
     loaderFile: "./src/lib/tmdb-image-loader.ts",
-    // Make next/image's candidate widths line up with TMDB's real sizes (w92/154/185/342/500/780/1280).
-    // Without this, a 160px card on a 1.75x phone asked for "384" and the loader had to round up to w500.
-    // (imageSizes must stay below the smallest deviceSizes entry.)
     imageSizes: [92, 154, 185, 342, 500, 780],
     deviceSizes: [828, 1080, 1280, 1920],
     remotePatterns: [
@@ -69,11 +55,28 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
-      { source: "/:path*", headers: securityHeaders },
       {
-        // API responses should never be framed or sniffed, and are cached only briefly at the edge.
-        source: "/api/:path*",
-        headers: [{ key: "X-Robots-Tag", value: "noindex" }],
+        source:
+          "/(movie|watch|download|person|genre|language|year|tv|collection|category)/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, s-maxage=86400, stale-while-revalidate=604800",
+          },
+        ],
+      },
+      {
+        source: "/search",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, s-maxage=300, stale-while-revalidate=3600",
+          },
+        ],
+      },
+      {
+        source: "/",
+        headers: [{ key: "Cache-Control", value: "public, s-maxage=900" }],
       },
     ];
   },

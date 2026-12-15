@@ -7,10 +7,14 @@ export { getImageUrl, TMDB_IMAGE_BASE } from "./image";
  * Override with TMDB_API_BASE if api.themoviedb.org is blocked on your network
  * (common on some Indian ISPs) and you route through a proxy/mirror you control.
  */
-const TMDB_BASE = (process.env.TMDB_API_BASE || "https://api.themoviedb.org/3").replace(/\/$/, "");
+const TMDB_BASE = (
+  process.env.TMDB_API_BASE || "https://api.themoviedb.org/3"
+).replace(/\/$/, "");
 
-const REQUEST_TIMEOUT_MS = 8000;
-const MAX_ATTEMPTS = 3;
+// CHANGED: 8s x 3 attempts held the invocation far too long on a 10ms CPU budget.
+// A stale ISR page beats a slow render, so fail fast.
+const REQUEST_TIMEOUT_MS = 4000;
+const MAX_ATTEMPTS = 2;
 
 export interface TmdbMovieSummary {
   id: number;
@@ -96,6 +100,10 @@ export interface TmdbMovieDetail extends TmdbMovieSummary {
   similar: {
     results: TmdbMovieSummary[];
   };
+  // CHANGED: indentation fixed
+  recommendations: {
+    results: TmdbMovieSummary[];
+  };
   keywords: {
     keywords: { id: number; name: string }[];
   };
@@ -146,6 +154,12 @@ export interface TmdbPersonDetail {
   known_for_department?: string;
   birthday?: string | null;
   place_of_birth?: string | null;
+}
+
+export interface TmdbPersonSummary {
+  id: number;
+  name: string;
+  profile_path: string | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -212,14 +226,27 @@ async function tmdbFetch<T>(
         next: { revalidate },
         // Cloudflare edge cache (free, no KV/R2): identical TMDB calls are answered from cache.
         // Ignored outside Cloudflare.
-        cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": revalidate, "404": 3600, "500-599": 0 } },
+        cf: {
+          cacheEverything: true,
+          cacheTtlByStatus: {
+            "200-299": revalidate,
+            "404": 3600,
+            "500-599": 0,
+          },
+        },
       } as RequestInit);
 
-      if (res.status === 404) throw new TmdbError(`TMDB 404 for ${endpoint}`, 404);
+      if (res.status === 404)
+        throw new TmdbError(`TMDB 404 for ${endpoint}`, 404);
       if (res.status === 429 || res.status >= 500) {
-        throw new TmdbError(`TMDB ${res.status} for ${endpoint}`, res.status, true);
+        throw new TmdbError(
+          `TMDB ${res.status} for ${endpoint}`,
+          res.status,
+          true,
+        );
       }
-      if (!res.ok) throw new TmdbError(`TMDB ${res.status} for ${endpoint}`, res.status);
+      if (!res.ok)
+        throw new TmdbError(`TMDB ${res.status} for ${endpoint}`, res.status);
 
       const data = (await res.json()) as T;
       if (lastGood.size >= LAST_GOOD_LIMIT) {
@@ -237,12 +264,18 @@ async function tmdbFetch<T>(
   }
 
   if (lastGood.has(cacheKey)) {
-    console.warn(`[tmdb] serving stale data for ${endpoint}: ${describeError(lastError)}`);
+    console.warn(
+      `[tmdb] serving stale data for ${endpoint}: ${describeError(lastError)}`,
+    );
     return lastGood.get(cacheKey) as T;
   }
 
-  console.error(`[tmdb] ${endpoint} failed after ${MAX_ATTEMPTS} attempts: ${describeError(lastError)}`);
-  throw lastError instanceof Error ? lastError : new Error("TMDB request failed");
+  console.error(
+    `[tmdb] ${endpoint} failed after ${MAX_ATTEMPTS} attempts: ${describeError(lastError)}`,
+  );
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("TMDB request failed");
 }
 
 /** Resolve to `fallback` instead of throwing (for non-critical page sections). */
@@ -258,9 +291,15 @@ export async function safe<T>(promise: Promise<T>, fallback: T): Promise<T> {
 /* Movie lists                                                         */
 /* ------------------------------------------------------------------ */
 
-type ListResponse = { results: TmdbMovieSummary[]; total_results?: number; total_pages?: number };
+type ListResponse = {
+  results: TmdbMovieSummary[];
+  total_results?: number;
+  total_pages?: number;
+};
 
-export async function getTrendingIndiaMovies(page = 1): Promise<TmdbMovieSummary[]> {
+export async function getTrendingIndiaMovies(
+  page = 1,
+): Promise<TmdbMovieSummary[]> {
   const data = await tmdbFetch<ListResponse>(
     "/discover/movie",
     {
@@ -280,22 +319,44 @@ export async function getTrendingMovies(
   timeWindow: "day" | "week" = "week",
   page = 1,
 ): Promise<TmdbMovieSummary[]> {
-  const data = await tmdbFetch<ListResponse>(`/trending/movie/${timeWindow}`, { page }, 1800);
+  const data = await tmdbFetch<ListResponse>(
+    `/trending/movie/${timeWindow}`,
+    { page },
+    1800,
+  );
   return data.results;
 }
 
-export async function getNowPlayingMovies(region = "IN", page = 1): Promise<TmdbMovieSummary[]> {
-  const data = await tmdbFetch<ListResponse>("/movie/now_playing", { region, page }, 3600);
+export async function getNowPlayingMovies(
+  region = "IN",
+  page = 1,
+): Promise<TmdbMovieSummary[]> {
+  const data = await tmdbFetch<ListResponse>(
+    "/movie/now_playing",
+    { region, page },
+    3600,
+  );
   return data.results;
 }
 
 export async function getTopRatedMovies(page = 1): Promise<TmdbMovieSummary[]> {
-  const data = await tmdbFetch<ListResponse>("/movie/top_rated", { page }, 86400);
+  const data = await tmdbFetch<ListResponse>(
+    "/movie/top_rated",
+    { page },
+    86400,
+  );
   return data.results;
 }
 
-export async function getUpcomingMovies(region = "IN", page = 1): Promise<TmdbMovieSummary[]> {
-  const data = await tmdbFetch<ListResponse>("/movie/upcoming", { region, page }, 3600);
+export async function getUpcomingMovies(
+  region = "IN",
+  page = 1,
+): Promise<TmdbMovieSummary[]> {
+  const data = await tmdbFetch<ListResponse>(
+    "/movie/upcoming",
+    { region, page },
+    3600,
+  );
   return data.results;
 }
 
@@ -309,7 +370,10 @@ export async function searchMovies(
     { query: query.trim().slice(0, 100), page, include_adult: "false" },
     900,
   );
-  return { results: data.results, total_results: data.total_results ?? data.results.length };
+  return {
+    results: data.results,
+    total_results: data.total_results ?? data.results.length,
+  };
 }
 
 export async function discoverMovies(filters: {
@@ -346,7 +410,10 @@ export async function discoverMovies(filters: {
   }
 
   const data = await tmdbFetch<ListResponse>("/discover/movie", params, 1800);
-  return { results: data.results, total_results: data.total_results ?? data.results.length };
+  return {
+    results: data.results,
+    total_results: data.total_results ?? data.results.length,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -354,15 +421,18 @@ export async function discoverMovies(filters: {
 /* ------------------------------------------------------------------ */
 
 /** React.cache dedupes generateMetadata() + page render into one request. */
-export const getMovieFullDetails = cache(async (id: number): Promise<TmdbMovieDetail> => {
-  return tmdbFetch<TmdbMovieDetail>(
-    `/movie/${id}`,
-    {
-      append_to_response: "credits,videos,watch/providers,similar,keywords,release_dates",
-    },
-    3600,
-  );
-});
+export const getMovieFullDetails = cache(
+  async (id: number): Promise<TmdbMovieDetail> => {
+    return tmdbFetch<TmdbMovieDetail>(
+      `/movie/${id}`,
+      {
+        append_to_response:
+          "credits,videos,watch/providers,similar,recommendations,keywords,release_dates",
+      },
+      3600,
+    );
+  },
+);
 
 /** For pages: 404 -> notFound(), anything else (network) -> rethrow to error.tsx / ISR stale. */
 export async function loadMovie(id: number): Promise<TmdbMovieDetail> {
@@ -375,7 +445,9 @@ export async function loadMovie(id: number): Promise<TmdbMovieDetail> {
 }
 
 /** For generateMetadata: never throws. */
-export async function getMovieSafe(id: number): Promise<TmdbMovieDetail | null> {
+export async function getMovieSafe(
+  id: number,
+): Promise<TmdbMovieDetail | null> {
   try {
     return await getMovieFullDetails(id);
   } catch {
@@ -389,16 +461,25 @@ export const getCollectionDetails = cache(
 );
 
 export const getTvDetails = cache(
-  async (id: number): Promise<TmdbTvDetail> => tmdbFetch<TmdbTvDetail>(`/tv/${id}`, {}, 3600),
+  async (id: number): Promise<TmdbTvDetail> =>
+    tmdbFetch<TmdbTvDetail>(`/tv/${id}`, {}, 3600),
 );
 
 export async function getSimilarTv(id: number): Promise<TmdbTvSummary[]> {
-  const data = await tmdbFetch<{ results?: TmdbTvSummary[] }>(`/tv/${id}/similar`, {}, 3600);
+  const data = await tmdbFetch<{ results?: TmdbTvSummary[] }>(
+    `/tv/${id}/similar`,
+    {},
+    3600,
+  );
   return (data.results || []).slice(0, 10);
 }
 
 export async function getTrendingTv(): Promise<TmdbTvSummary[]> {
-  const data = await tmdbFetch<{ results?: TmdbTvSummary[] }>("/trending/tv/week", {}, 1800);
+  const data = await tmdbFetch<{ results?: TmdbTvSummary[] }>(
+    "/trending/tv/week",
+    {},
+    1800,
+  );
   return data.results || [];
 }
 
@@ -407,7 +488,19 @@ export const getPersonDetails = cache(
     tmdbFetch<TmdbPersonDetail>(`/person/${id}`, {}, 86400),
 );
 
-export async function getPersonMovieCredits(id: number): Promise<TmdbMovieSummary[]> {
+// NEW: used by person/[slug] generateStaticParams.
+export async function getPopularPeople(page = 1): Promise<TmdbPersonSummary[]> {
+  const data = await tmdbFetch<{ results?: TmdbPersonSummary[] }>(
+    "/person/popular",
+    { page },
+    86400,
+  );
+  return data.results ?? [];
+}
+
+export async function getPersonMovieCredits(
+  id: number,
+): Promise<TmdbMovieSummary[]> {
   const data = await tmdbFetch<{
     cast?: TmdbMovieSummary[];
     crew?: TmdbMovieSummary[];
@@ -446,11 +539,17 @@ export function resolveRegionProviders(
   };
 }
 
-export function extractCertification(movie: TmdbMovieDetail, region = "IN"): string {
+export function extractCertification(
+  movie: TmdbMovieDetail,
+  region = "IN",
+): string {
   const entries = movie.release_dates?.results || [];
   const target =
-    entries.find((r) => r.iso_3166_1 === region) || entries.find((r) => r.iso_3166_1 === "US");
-  const cert = target?.release_dates.find((d) => d.certification?.trim())?.certification;
+    entries.find((r) => r.iso_3166_1 === region) ||
+    entries.find((r) => r.iso_3166_1 === "US");
+  const cert = target?.release_dates.find((d) =>
+    d.certification?.trim(),
+  )?.certification;
   // Previously defaulted to "UA", which published a made-up rating. Show nothing instead.
   return cert || "";
 }

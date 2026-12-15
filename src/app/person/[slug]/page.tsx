@@ -7,6 +7,7 @@ import { JsonLd } from "@/components/JsonLd";
 import {
   getPersonDetails,
   getPersonMovieCredits,
+  getPopularPeople, // NEW
   isTmdbNotFound,
   safe,
   type TmdbMovieSummary,
@@ -17,18 +18,41 @@ import { SITE_URL } from "@/lib/site";
 import { truncate } from "@/lib/seo";
 
 export const revalidate = 86400;
+// NEW
+export const dynamicParams = true;
 
 type PageProps = { params: Promise<{ slug: string }> };
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+// NEW: prerender the popular cast list at build time.
+export async function generateStaticParams() {
+  const people = await safe(getPopularPeople(), []);
+
+  const seen = new Set<number>();
+  const params: { slug: string }[] = [];
+
+  for (const person of people) {
+    if (!person?.id || !person?.name || seen.has(person.id)) continue;
+    seen.add(person.id);
+    params.push({ slug: createSlug(person.name, person.id) });
+  }
+
+  return params;
+}
+
+export async function generateMetadata({
+  params,
+}: PageProps): Promise<Metadata> {
   const { slug } = await params;
   const id = extractIdFromSlug(slug);
   if (!id) return { robots: { index: false } };
   try {
     const person = await getPersonDetails(id);
-    const role = person.known_for_department ? ` ${person.known_for_department.toLowerCase()}` : "";
+    const role = person.known_for_department
+      ? ` ${person.known_for_department.toLowerCase()}`
+      : "";
     const description = truncate(
-      person.biography?.trim() || `Movies, biography and filmography of${role} ${person.name}.`,
+      person.biography?.trim() ||
+        `Movies, biography and filmography of${role} ${person.name}.`,
     );
     const title = `${person.name} – Movies, Biography & Filmography`;
     const url = `${SITE_URL}/person/${createSlug(person.name, person.id)}`;
@@ -37,7 +61,13 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       title,
       description,
       alternates: { canonical: url },
-      openGraph: { type: "profile", title, description, url, images: image ? [{ url: image }] : [] },
+      openGraph: {
+        type: "profile",
+        title,
+        description,
+        url,
+        images: image ? [{ url: image }] : [],
+      },
     };
   } catch {
     return { title: "Cast & crew" };
@@ -60,7 +90,10 @@ export default async function PersonPage({ params }: PageProps) {
   const canonicalSlug = createSlug(person.name, person.id);
   if (slug !== canonicalSlug) permanentRedirect(`/person/${canonicalSlug}`);
 
-  const credits = await safe(getPersonMovieCredits(personId), [] as TmdbMovieSummary[]);
+  const credits = await safe(
+    getPersonMovieCredits(personId),
+    [] as TmdbMovieSummary[],
+  );
   const profileUrl = getImageUrl(person.profile_path, "w500");
 
   const jsonLd = {
@@ -99,18 +132,28 @@ export default async function PersonPage({ params }: PageProps) {
                   {person.known_for_department}
                 </span>
               )}
-              {person.birthday && <span className="text-slate-400">Born: {person.birthday}</span>}
-              {person.place_of_birth && <span className="text-slate-400">• {person.place_of_birth}</span>}
+              {person.birthday && (
+                <span className="text-slate-400">Born: {person.birthday}</span>
+              )}
+              {person.place_of_birth && (
+                <span className="text-slate-400">
+                  • {person.place_of_birth}
+                </span>
+              )}
             </div>
 
-            <h1 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">{person.name}</h1>
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
+              {person.name}
+            </h1>
 
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line line-clamp-6">
-              {person.biography || `Explore popular movies featuring ${person.name} on FlickVerse.`}
+              {person.biography ||
+                `Explore popular movies featuring ${person.name} on FlickVerse.`}
             </p>
 
             <div className="pt-1">
-              <Link prefetch={false}
+              <Link
+                prefetch={false}
                 href={`/search?q=${encodeURIComponent(person.name)}`}
                 className="inline-block rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:opacity-95 transition"
               >
@@ -123,12 +166,18 @@ export default async function PersonPage({ params }: PageProps) {
 
       <section className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg sm:text-2xl font-extrabold text-white">Movies with {person.name}</h2>
-          <span className="text-xs text-slate-400">{credits.length} titles</span>
+          <h2 className="text-lg sm:text-2xl font-extrabold text-white">
+            Movies with {person.name}
+          </h2>
+          <span className="text-xs text-slate-400">
+            {credits.length} titles
+          </span>
         </div>
 
         {credits.length === 0 ? (
-          <p className="text-sm text-slate-400 py-6">No movie credits found for this profile yet.</p>
+          <p className="text-sm text-slate-400 py-6">
+            No movie credits found for this profile yet.
+          </p>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5 sm:gap-4">
             {credits.map((movie) => (

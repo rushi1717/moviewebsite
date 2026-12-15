@@ -7,6 +7,11 @@ import {
   getMovieSafe,
   resolveRegionProviders,
   extractCertification,
+  // NEW: needed for build-time params
+  getTrendingIndiaMovies,
+  getNowPlayingMovies,
+  getTrendingMovies,
+  safe,
 } from "@/lib/tmdb";
 import { getImageUrl } from "@/lib/image";
 import { extractIdFromSlug, createSlug, createDownloadSlug } from "@/lib/slug";
@@ -22,8 +27,31 @@ import { DownloadButton } from "@/components/DownloadButton";
 import { AdBanner } from "@/components/ads/AdBanner";
 
 export const revalidate = 86400;
+// NEW: unknown slugs still render on demand, then get cached by the KV incremental cache.
+export const dynamicParams = true;
 
 type PageProps = { params: Promise<{ slug: string }> };
+
+// NEW: prerender the popular catalogue at build time so these pages never cost Worker CPU.
+// Everything outside this list still works via dynamicParams + ISR.
+export async function generateStaticParams() {
+  const [india, nowPlaying, trending] = await Promise.all([
+    safe(getTrendingIndiaMovies(), []),
+    safe(getNowPlayingMovies(), []),
+    safe(getTrendingMovies("week"), []),
+  ]);
+
+  const seen = new Set<number>();
+  const params: { slug: string }[] = [];
+
+  for (const movie of [...india, ...nowPlaying, ...trending]) {
+    if (!movie?.id || !movie?.title || seen.has(movie.id)) continue;
+    seen.add(movie.id);
+    params.push({ slug: createSlug(movie.title, movie.id) });
+  }
+
+  return params;
+}
 
 export async function generateMetadata({
   params,
@@ -69,6 +97,27 @@ export default async function MovieDetailPage({ params }: PageProps) {
     ([, l]) => l.code === movie.original_language,
   )?.[0];
 
+  // CHANGED: use TMDB recommendations (genre/keyword driven) instead of `similar`
+  // (ID proximity), prefer same-language titles, drop self and posterless entries.
+  const recommendations = [
+    ...(movie.recommendations?.results ?? []),
+    ...(movie.similar?.results ?? []),
+  ]
+    .filter(
+      (rec, i, arr) =>
+        rec?.id &&
+        rec.id !== movie.id &&
+        rec.poster_path &&
+        arr.findIndex((r) => r.id === rec.id) === i,
+    )
+    .sort((a, b) => {
+      const aLang = a.original_language === movie.original_language ? 1 : 0;
+      const bLang = b.original_language === movie.original_language ? 1 : 0;
+      if (aLang !== bLang) return bLang - aLang;
+      return (b.vote_count ?? 0) - (a.vote_count ?? 0);
+    })
+    .slice(0, 6);
+
   return (
     <article className="pb-12">
       <JsonLd data={jsonLd} />
@@ -106,7 +155,11 @@ export default async function MovieDetailPage({ params }: PageProps) {
                 aria-label="Breadcrumb"
                 className="text-xs text-slate-400 mb-2 flex items-center gap-2"
               >
-                <Link prefetch={false} href="/" className="hover:text-emerald-300">
+                <Link
+                  prefetch={false}
+                  href="/"
+                  className="hover:text-emerald-300"
+                >
                   Home
                 </Link>
                 <span aria-hidden="true">/</span>
@@ -150,7 +203,8 @@ export default async function MovieDetailPage({ params }: PageProps) {
                 const cls =
                   "rounded-lg bg-cyan-950/50 border border-cyan-500/25 px-2.5 py-1 text-cyan-200";
                 return gs ? (
-                  <Link prefetch={false}
+                  <Link
+                    prefetch={false}
                     key={g.id}
                     href={`/genre/${gs}`}
                     className={`${cls} hover:border-cyan-400`}
@@ -166,7 +220,8 @@ export default async function MovieDetailPage({ params }: PageProps) {
             </div>
 
             <div className="flex flex-wrap gap-3 pt-1">
-              <Link prefetch={false}
+              <Link
+                prefetch={false}
                 href={`/watch/${canonicalSlug}`}
                 className="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-sm shadow-[0_0_25px_rgba(16,185,129,0.3)] hover:opacity-95 transition"
               >
@@ -196,7 +251,8 @@ export default async function MovieDetailPage({ params }: PageProps) {
                 }}
               />
               {movie.belongs_to_collection && (
-                <Link prefetch={false}
+                <Link
+                  prefetch={false}
                   href={`/collection/${createSlug(movie.belongs_to_collection.name, movie.belongs_to_collection.id)}`}
                   className="px-5 py-3 rounded-xl bg-[#0b1618] border border-cyan-400/35 text-cyan-200 font-semibold text-sm hover:bg-cyan-500/10 transition"
                 >
@@ -221,7 +277,8 @@ export default async function MovieDetailPage({ params }: PageProps) {
                 <dt className="text-slate-400">Director</dt>
                 <dd className="font-semibold text-slate-100 mt-0.5">
                   {director?.id && director?.name ? (
-                    <Link prefetch={false}
+                    <Link
+                      prefetch={false}
                       href={`/person/${createSlug(director.name, director.id)}`}
                       className="text-emerald-300 hover:underline"
                     >
@@ -242,7 +299,8 @@ export default async function MovieDetailPage({ params }: PageProps) {
                 <dt className="text-slate-400">Languages</dt>
                 <dd className="font-semibold text-slate-100 mt-0.5">
                   {languageSlug ? (
-                    <Link prefetch={false}
+                    <Link
+                      prefetch={false}
                       href={`/language/${languageSlug}`}
                       className="text-emerald-300 hover:underline"
                     >
@@ -316,10 +374,12 @@ export default async function MovieDetailPage({ params }: PageProps) {
               Top Cast
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
-              {movie.credits.cast.slice(0, 12).map((actor) => {
+              {/* CHANGED: 10 instead of 12 */}
+              {movie.credits.cast.slice(0, 10).map((actor) => {
                 const profile = getImageUrl(actor.profile_path, "w185");
                 return (
-                  <Link prefetch={false}
+                  <Link
+                    prefetch={false}
                     key={actor.id}
                     href={`/person/${createSlug(actor.name, actor.id)}`}
                     className="rounded-xl bg-[#091112] border border-emerald-500/15 hover:border-emerald-400/40 p-3 text-center transition"
@@ -383,13 +443,13 @@ export default async function MovieDetailPage({ params }: PageProps) {
           </section>
         )}
 
-        {movie.similar?.results?.length > 0 && (
+        {recommendations.length > 0 && (
           <section aria-labelledby="rec-heading">
             <h2 id="rec-heading" className="text-xl font-bold text-white mb-4">
               Recommended Movies
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
-              {movie.similar.results.slice(0, 6).map((rec) => (
+              {recommendations.map((rec) => (
                 <MovieCard key={rec.id} movie={rec} />
               ))}
             </div>

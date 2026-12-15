@@ -6,10 +6,17 @@
   "compatibility_flags": ["nodejs_compat"],
  
   "assets": {
-    "directory": ".open-next/assets",
-    "binding": "ASSETS",
-    "html_handling": "none"
-  },
+  "directory": ".open-next/assets",
+  "binding": "ASSETS",
+  "run_worker_first": [
+    "/*",
+    "!/_next/static/*",
+    "!/favicon*",
+    "!/*.png",
+    "!/*.ico",
+    "!/*.webmanifest"
+  ]
+},
 
   // Kept ONLY so the existing Durable Object class is not deleted by the deploy (it sits idle and costs
   // nothing now that the queue is disabled in open-next.config.ts). The KV namespace was removed on purpose:
