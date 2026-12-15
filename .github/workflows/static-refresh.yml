@@ -1,0 +1,41 @@
+name: Build, snapshot and deploy
+
+# Runs every Saturday night (20:30 UTC = Sunday 02:00 India time), on every push to main,
+# and on demand (Actions tab -> "Build, snapshot and deploy" -> Run workflow).
+# Each run rebuilds the site, re-creates the static page snapshot and deploys everything together,
+# so pages nobody visits drop out and fresh popular ones come in.
+on:
+  schedule:
+    - cron: "30 20 * * 6"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+      NEXT_PUBLIC_CONTACT_EMAIL: ${{ vars.NEXT_PUBLIC_CONTACT_EMAIL }}
+      TMDB_API_READ_ACCESS_TOKEN: ${{ secrets.TMDB_API_READ_ACCESS_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      STATIC_MAX_MOVIES: ${{ vars.STATIC_MAX_MOVIES || '600' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build (Next.js + OpenNext)
+        run: npx opennextjs-cloudflare build
+      - name: Create static page snapshot
+        run: node scripts/build-static.mjs
+      - name: Deploy to Cloudflare
+        run: npx opennextjs-cloudflare deploy

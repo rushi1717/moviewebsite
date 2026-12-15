@@ -12,6 +12,60 @@ function edgeTtl(pathname: string): number {
 
 const BROWSER_TTL = 120;
 
+/* ------------------------------------------------------------------ */
+/* Pre-built static pages                                              */
+/* scripts/build-static.mjs saves HTML snapshots into the asset bundle  */
+/* under /_static/. A hit here runs no Next.js code at all, so it       */
+/* cannot hit the free plan's CPU limit. A miss falls through to Next.  */
+/* ------------------------------------------------------------------ */
+
+const TRACKING_PARAM = /^(utm_[a-z_]+|fbclid|gclid|ref|source)$/i;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+  "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https:; frame-src https:; media-src 'self' https: data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; upgrade-insecure-requests",
+};
+
+type AssetsBinding = { fetch(request: Request): Promise<Response> };
+
+/** Maps a page URL to its snapshot file, or null if this URL can never be a snapshot. */
+function staticAssetPath(url: URL): string | null {
+  let p = url.pathname;
+  if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
+  if (!/^[a-z0-9\-/]*$/.test(p)) return null; // only plain lowercase page paths (also blocks "..")
+  if (/^\/(api|_next|_static|cdn-cgi|search|watchlist|embed)(\/|$)/.test(p)) return null;
+  for (const key of url.searchParams.keys()) if (!TRACKING_PARAM.test(key)) return null;
+  return p === "/" ? "/_static/index.html" : `/_static${p}.html`;
+}
+
+async function tryStatic(env: unknown, url: URL): Promise<Response | null> {
+  const assets = (env as { ASSETS?: AssetsBinding } | undefined)?.ASSETS;
+  const assetPath = staticAssetPath(url);
+  if (!assets || !assetPath) return null;
+  try {
+    const res = await assets.fetch(new Request(new URL(assetPath, url.origin).toString(), { method: "GET" }));
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return null;
+    }
+    const headers = new Headers(res.headers);
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "public, max-age=300");
+    headers.set("X-Static", "HIT");
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) if (!headers.has(k)) headers.set(k, v);
+    return new Response(res.body, { status: 200, headers });
+  } catch {
+    return null; // never let the static lookup take the site down: fall back to Next
+  }
+}
+
+
 const CACHEABLE_TYPES = ["text/html", "text/x-component", "application/json", "application/xml", "text/xml", "text/plain"];
 
 export default {
@@ -22,6 +76,13 @@ export default {
 
     const url = new URL(request.url);
     const isRsc = request.headers.has("rsc");
+
+    // 1) Pre-built static page? (normal page loads only, not Next's client-side RSC requests)
+    if (!isRsc) {
+      const staticHit = await tryStatic(env, url);
+      if (staticHit) return staticHit;
+    }
+
     // Next's client navigation requests always carry a `_rsc` hash; anything else is odd, so skip it.
     if (isRsc && !url.searchParams.has("_rsc")) return run();
     if (request.headers.has("authorization")) return run();
