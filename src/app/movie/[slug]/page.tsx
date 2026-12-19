@@ -27,13 +27,16 @@ import { DownloadButton } from "@/components/DownloadButton";
 import { AdBanner } from "@/components/ads/AdBanner";
 
 export const revalidate = 86400;
-// NEW: unknown slugs still render on demand, then get cached by the KV incremental cache.
+// Unknown slugs still render on demand, then land in the edge cache.
 export const dynamicParams = true;
+
+// CHANGED: built once per isolate instead of once per render — Intl construction is expensive on Workers.
+const IN_NUMBER = new Intl.NumberFormat("en-IN");
 
 type PageProps = { params: Promise<{ slug: string }> };
 
 // NEW: prerender the popular catalogue at build time so these pages never cost Worker CPU.
-// Everything outside this list still works via dynamicParams + ISR.
+// Everything outside this list still works via dynamicParams.
 export async function generateStaticParams() {
   const [india, nowPlaying, trending] = await Promise.all([
     safe(getTrendingIndiaMovies(), []),
@@ -96,6 +99,10 @@ export default async function MovieDetailPage({ params }: PageProps) {
   const languageSlug = Object.entries(LANGUAGES).find(
     ([, l]) => l.code === movie.original_language,
   )?.[0];
+  // CHANGED: hoisted — this was joined twice, once per ternary branch.
+  const spokenLanguages =
+    movie.spoken_languages.map((l) => l.english_name).join(", ") ||
+    movie.original_language;
 
   // CHANGED: use TMDB recommendations (genre/keyword driven) instead of `similar`
   // (ID proximity), prefer same-language titles, drop self and posterless entries.
@@ -185,7 +192,7 @@ export default async function MovieDetailPage({ params }: PageProps) {
               {movie.vote_count > 0 && (
                 <span className="rounded-lg bg-emerald-500/15 border border-emerald-400/40 px-2.5 py-1 font-bold text-emerald-300">
                   ★ {movie.vote_average.toFixed(1)} (
-                  {movie.vote_count.toLocaleString("en-IN")} votes)
+                  {IN_NUMBER.format(movie.vote_count)} votes)
                 </span>
               )}
               {certification && (
@@ -304,14 +311,10 @@ export default async function MovieDetailPage({ params }: PageProps) {
                       href={`/language/${languageSlug}`}
                       className="text-emerald-300 hover:underline"
                     >
-                      {movie.spoken_languages
-                        .map((l) => l.english_name)
-                        .join(", ") || movie.original_language}
+                      {spokenLanguages}
                     </Link>
                   ) : (
-                    movie.spoken_languages
-                      .map((l) => l.english_name)
-                      .join(", ") || movie.original_language
+                    spokenLanguages
                   )}
                 </dd>
               </div>
@@ -374,7 +377,6 @@ export default async function MovieDetailPage({ params }: PageProps) {
               Top Cast
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
-              {/* CHANGED: 10 instead of 12 */}
               {movie.credits.cast.slice(0, 10).map((actor) => {
                 const profile = getImageUrl(actor.profile_path, "w185");
                 return (

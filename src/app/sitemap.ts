@@ -12,10 +12,12 @@ import { createSlug, createDownloadSlug } from "@/lib/slug";
 import { SITE_URL } from "@/lib/site";
 import { GENRES, LANGUAGES, CATEGORY_INFO } from "@/lib/editorial";
 
+// CHANGED: prerendered at build with a daily ISR refresh, instead of six TMDB calls per request.
+export const dynamic = "force-static";
 export const revalidate = 86400;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const now = new Date();
+  const buildTime = new Date();
 
   // A TMDB outage must not break the sitemap: fall back to static URLs only.
   const [trending, topRated, nowPlaying, upcoming, india, tv] = await Promise.all([
@@ -36,9 +38,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     path: string,
     changeFrequency: MetadataRoute.Sitemap[number]["changeFrequency"],
     priority: number,
+    // CHANGED: real per-URL dates. A single shared timestamp teaches Google to ignore the field.
+    lastModified: Date = buildTime,
   ): MetadataRoute.Sitemap[number] => ({
     url: `${SITE_URL}${path}`,
-    lastModified: now,
+    lastModified,
     changeFrequency,
     priority,
   });
@@ -59,7 +63,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     entry("/collection/dune-collection-726871", "weekly", 0.6),
   ];
 
-  const thisYear = now.getUTCFullYear();
+  const thisYear = buildTime.getUTCFullYear();
   const yearRoutes: MetadataRoute.Sitemap = [];
   for (let y = thisYear + 1; y >= thisYear - 15; y--)
     yearRoutes.push(entry(`/year/${y}`, "weekly", 0.5), entry(`/download/year/${y}`, "weekly", 0.6));
@@ -67,10 +71,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const movieRoutes: MetadataRoute.Sitemap = [];
   movies.forEach(({ title, date }, id) => {
     const slug = createSlug(title, id);
-    movieRoutes.push(entry(`/movie/${slug}`, "weekly", 0.8), entry(`/watch/${slug}`, "weekly", 0.6), entry(`/download/${createDownloadSlug(title, date, id)}`, "weekly", 0.7));
+    const released = date ? new Date(`${date}T00:00:00Z`) : buildTime;
+    const lastModified = isNaN(released.getTime()) ? buildTime : released;
+    movieRoutes.push(
+      entry(`/movie/${slug}`, "weekly", 0.8, lastModified),
+      entry(`/watch/${slug}`, "weekly", 0.6, lastModified),
+      entry(`/download/${createDownloadSlug(title, date, id)}`, "weekly", 0.7, lastModified),
+    );
   });
 
-  const tvRoutes: MetadataRoute.Sitemap = tv.map((s) => entry(`/tv/${createSlug(s.name, s.id)}`, "weekly", 0.6));
+  const tvRoutes: MetadataRoute.Sitemap = tv.map((s) =>
+    entry(`/tv/${createSlug(s.name, s.id)}`, "weekly", 0.6),
+  );
 
   return [...staticRoutes, ...yearRoutes, ...movieRoutes, ...tvRoutes];
 }

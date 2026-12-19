@@ -4,13 +4,30 @@ import { discoverMovies } from "@/lib/tmdb";
 import { buildPageMetadata } from "@/lib/seo";
 import { DownloadListing } from "@/components/DownloadListing";
 
-export const revalidate = 1800;
+// CHANGED: download listings do not need a 30-minute refresh.
+export const revalidate = 86400;
+
+// NEW: shared bounds so validation and prerendering can never drift apart.
+const MIN_YEAR = 1950;
+const maxYear = () => new Date().getUTCFullYear() + 1;
+
+// NEW: deterministic year range, fully prerendered.
+export async function generateStaticParams() {
+  const last = maxYear();
+  const years: { year: string }[] = [];
+  for (let y = MIN_YEAR; y <= last; y++) years.push({ year: String(y) });
+  return years;
+}
+
+// NEW: out-of-range years 404 from the prerender manifest.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ year: string }> };
 
 function validYear(y: string): number | null {
   if (!/^(19|20)\d{2}$/.test(y)) return null;
   const n = Number(y);
-  return n >= 1950 && n <= new Date().getUTCFullYear() + 1 ? n : null;
+  return n >= MIN_YEAR && n <= maxYear() ? n : null;
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

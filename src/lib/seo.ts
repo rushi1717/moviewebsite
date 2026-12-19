@@ -14,6 +14,17 @@ export { SITE_NAME, SITE_URL };
 
 export type MovieIntentType = "overview" | "watch" | "download";
 
+const LANG_LABEL: Record<string, string> = {
+  hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam",
+  kn: "Kannada", mr: "Marathi", bn: "Bengali", pa: "Punjabi",
+};
+
+/** Estimated GB for a quality tier, from runtime and bitrate. Null when runtime is unknown. */
+function sizeGb(runtime: number, mbps: number): string | null {
+  if (!runtime || runtime <= 0) return null;
+  return ((mbps * runtime * 60) / 8 / 1000).toFixed(1);
+}
+
 export function truncate(text: string, max = 155): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= max) return clean;
@@ -89,10 +100,28 @@ export function buildMovieSeoMetadata(movie: TmdbMovieDetail, intent: MovieInten
       : `Find out where to watch ${movie.title}${yearLabel}: theatrical status, digital release and OTT streaming options in India.`;
   } else if (intent === "download") {
     path = `/download/${createDownloadSlug(movie.title, movie.release_date, movie.id)}`;
-    title = `Download ${movie.title}${yearLabel} Full Movie – 4K, 1080p & 720p Official Options`;
-    description = ottNames.length
-      ? `Download ${movie.title}${yearLabel} legally: available on ${ottNames.slice(0, 3).join(", ")} in ${region}. See where to download, rent or buy it in HD for offline viewing.`
-      : `How to download ${movie.title}${yearLabel} legally: official apps, digital stores, rent and buy options for offline viewing in HD.`;
+
+    const size4k = sizeGb(movie.runtime, 12);
+    const size1080 = sizeGb(movie.runtime, 5);
+    const size720 = sizeGb(movie.runtime, 2.5);
+
+    const lang =
+      LANG_LABEL[movie.original_language] ??
+      (movie.spoken_languages?.some((l) => l.english_name === "Hindi") ? "Hindi" : "");
+
+    // Language only when the title is short enough that it survives SERP truncation.
+    const shortTitle = movie.title.length <= 26;
+
+    title = `Download ${movie.title}${yearLabel}${shortTitle && lang ? ` ${lang}` : ""} — Size in GB, 480p to 4K`;
+
+    // Sizes come first so they survive truncate() at 155 characters.
+    description = size4k
+      ? `Download ${movie.title}${yearLabel} in 480p, 720p, 1080p or 4K. Size: 4K ~${size4k} GB, 1080p ~${size1080} GB, 720p ~${size720} GB.${
+          ottNames.length ? ` Official app: ${ottNames.slice(0, 3).join(", ")}.` : ""
+        }`
+      : `Download ${movie.title}${yearLabel} — quality options, data cost and the official app to use.${
+          ottNames.length ? ` Available on ${ottNames.slice(0, 3).join(", ")}.` : ""
+        }`;
   } else {
     path = `/movie/${slug}`;
     title = `${movie.title}${yearLabel} – Cast, Rating & Where to Watch`;
@@ -137,7 +166,11 @@ export function buildMovieJsonLd(movie: TmdbMovieDetail, intent: MovieIntentType
     movie.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer");
 
   const pagePath =
-    intent === "watch" ? `/watch/${slug}` : intent === "download" ? `/download/${createDownloadSlug(movie.title, movie.release_date, movie.id)}` : `/movie/${slug}`;
+    intent === "watch"
+      ? `/watch/${slug}`
+      : intent === "download"
+        ? `/download/${createDownloadSlug(movie.title, movie.release_date, movie.id)}`
+        : `/movie/${slug}`;
 
   const movieSchema: Record<string, unknown> = {
     "@type": "Movie",
@@ -156,6 +189,22 @@ export function buildMovieJsonLd(movie: TmdbMovieDetail, intent: MovieIntentType
     actor: actors.map((a) => ({ "@type": "Person", name: a.name })),
     productionCompany: movie.production_companies.map((c) => ({ "@type": "Organization", name: c.name })),
     sameAs: movie.imdb_id ? [`https://www.imdb.com/title/${movie.imdb_id}/`] : undefined,
+    // Download page only: expose the estimated file size per quality tier.
+    ...(intent === "download" &&
+      movie.runtime > 0 && {
+        encoding: [
+          { label: "4K Ultra HD (2160p)", mbps: 12 },
+          { label: "Full HD (1080p)", mbps: 5 },
+          { label: "HD (720p)", mbps: 2.5 },
+          { label: "Mobile Offline (480p)", mbps: 1 },
+        ].map((t) => ({
+          "@type": "MediaObject",
+          name: `${movie.title} ${t.label}`,
+          encodingFormat: "video/mp4",
+          contentSize: `${sizeGb(movie.runtime, t.mbps)}GB`,
+          height: t.label.match(/(\d{3,4})p/)?.[1],
+        })),
+      }),
     ...(trailer && {
       trailer: {
         "@type": "VideoObject",
@@ -181,7 +230,7 @@ export function buildMovieJsonLd(movie: TmdbMovieDetail, intent: MovieIntentType
             {
               "@type": "ListItem",
               position: 3,
-              name: intent === "watch" ? "Where to Watch" : "Download & Technical Specs",
+              name: intent === "watch" ? "Where to Watch" : "Download",
               item: `${SITE_URL}${pagePath}`,
             },
           ]

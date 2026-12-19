@@ -3,6 +3,9 @@ import Link from "next/link";
 import { buildPageMetadata } from "@/lib/seo";
 import { SITE_NAME } from "@/lib/site";
 
+// CHANGED: never render at request time — this page has zero dynamic data.
+export const dynamic = "force-static";
+
 export const metadata: Metadata = buildPageMetadata({
   title: "About FlickVerse – Movie Discovery for India",
   description:

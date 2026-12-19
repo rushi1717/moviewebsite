@@ -11,6 +11,14 @@ import { createSlug } from "@/lib/slug";
 
 export const revalidate = 1800;
 
+// NEW: the genre key set is fixed and lives in code, so every page is prerendered at build.
+export async function generateStaticParams() {
+  return Object.keys(GENRES).map((slug) => ({ slug }));
+}
+
+// NEW: an unknown genre is a 404 straight from the prerender manifest, no render.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

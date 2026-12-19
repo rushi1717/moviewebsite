@@ -12,3 +12,4 @@ npm-debug.log*
 .dev.vars
 .env.production
 .open-next
+.open-next/

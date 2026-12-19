@@ -5,6 +5,11 @@ export const alt =
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
+// CHANGED: pinned. ImageResponse runs Satori (JSX → SVG) then resvg (SVG → PNG), which is
+// 50–200 ms of CPU — far over the 10 ms budget. Build-time render only, never again.
+export const dynamic = "force-static";
+export const revalidate = false;
+
 export default function OpengraphImage() {
   return new ImageResponse(
     <div

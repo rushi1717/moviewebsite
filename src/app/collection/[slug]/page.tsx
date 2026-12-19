@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { notFound, permanentRedirect } from "next/navigation";
-import { getCollectionDetails, isTmdbNotFound } from "@/lib/tmdb";
+import { getCollectionDetails, getMovieFullDetails, getTrendingMovies, isTmdbNotFound, safe, type TmdbMovieSummary } from "@/lib/tmdb";
 import { getImageUrl } from "@/lib/image";
 import { extractIdFromSlug, createSlug } from "@/lib/slug";
 import { buildCollectionMetadata } from "@/lib/seo";
@@ -11,6 +11,33 @@ import { MovieCard } from "@/components/MovieCard";
 import { JsonLd } from "@/components/JsonLd";
 
 export const revalidate = 86400;
+
+const SEED_MOVIES = 30;
+const SEED_CHUNK = 5;
+
+/**
+ * NEW: TMDB has no "popular collections" endpoint, so seed from the collections that the
+ * trending films belong to. Bounded to 30 lookups in batches of 5. Everything else renders
+ * on demand (dynamicParams stays true) and gets picked up by the static snapshot.
+ */
+export async function generateStaticParams() {
+  const trending = await safe(getTrendingMovies(), [] as TmdbMovieSummary[]);
+  const seeds = trending.slice(0, SEED_MOVIES);
+  const found = new Map<number, string>();
+
+  for (let i = 0; i < seeds.length; i += SEED_CHUNK) {
+    const batch = seeds.slice(i, i + SEED_CHUNK);
+    const details = await Promise.all(batch.map((m) => safe(getMovieFullDetails(m.id), null)));
+    for (const d of details) {
+      const c = (d as { belongs_to_collection?: { id: number; name: string } } | null)?.belongs_to_collection;
+      if (c?.id && c?.name && !found.has(c.id)) found.set(c.id, c.name);
+    }
+  }
+
+  return [...found].map(([id, name]) => ({ slug: createSlug(name, id) }));
+}
+
+export const dynamicParams = true;
 
 type PageProps = { params: Promise<{ slug: string }> };
 

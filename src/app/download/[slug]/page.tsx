@@ -15,6 +15,7 @@ import { getImageUrl } from "@/lib/image";
 import { extractIdFromSlug, createSlug, createDownloadSlug } from "@/lib/slug";
 import { buildMovieSeoMetadata, buildMovieJsonLd } from "@/lib/seo";
 import { buildDownloadFaqs, getMovieFacts } from "@/lib/content";
+import { profileFor } from "@/lib/streaming";
 import { StreamingAvailability } from "@/components/StreamingAvailability";
 import { MovieCard } from "@/components/MovieCard";
 import { JsonLd } from "@/components/JsonLd";
@@ -24,9 +25,15 @@ import { AdBanner } from "@/components/ads/AdBanner";
 export const revalidate = 86400;
 export const dynamicParams = true;
 
+const OFFLINE_LABEL: Record<string, string> = {
+  yes: "Offline download available",
+  "paid-only": "Download on paid tiers only",
+  limited: "Download on higher tiers only",
+  no: "No offline download",
+};
+
 type PageProps = { params: Promise<{ slug: string }> };
 
-// NEW
 export async function generateStaticParams() {
   const [india, nowPlaying, trending] = await Promise.all([
     safe(getTrendingIndiaMovies(), []),
@@ -50,7 +57,6 @@ export async function generateMetadata({
   const id = extractIdFromSlug(slug);
   if (!id) return { robots: { index: false } };
   const movie = await getMovieSafe(id);
-  // TMDB unreachable: keep a neutral title instead of noindexing a good page.
   if (!movie) return { title: "Download movie – official options" };
   return buildMovieSeoMetadata(movie, "download");
 }
@@ -62,11 +68,7 @@ export default async function DownloadMoviePage({ params }: PageProps) {
 
   const movie = await loadMovie(id);
   const canonicalSlug = createSlug(movie.title, movie.id);
-  const downloadSlug = createDownloadSlug(
-    movie.title,
-    movie.release_date,
-    movie.id,
-  );
+  const downloadSlug = createDownloadSlug(movie.title, movie.release_date, movie.id);
   if (slug !== downloadSlug) permanentRedirect(`/download/${downloadSlug}`);
 
   const year = movie.release_date ? movie.release_date.slice(0, 4) : "";
@@ -79,17 +81,11 @@ export default async function DownloadMoviePage({ params }: PageProps) {
     Array.from(new Map(list.map((p) => [p.provider_id, p])).values());
   const subscription = unique([...(providers?.flatrate || [])]);
   const free = unique([...(providers?.free || []), ...(providers?.ads || [])]);
-  const buyRent = unique([
-    ...(providers?.buy || []),
-    ...(providers?.rent || []),
-  ]);
+  const buyRent = unique([...(providers?.buy || []), ...(providers?.rent || [])]);
   const hasOfficial = subscription.length + free.length + buyRent.length > 0;
   const names = (l: { provider_name: string }[]) =>
-    l
-      .map((p) => p.provider_name)
-      .slice(0, 3)
-      .join(", ");
-  // Cheapest-first recommendation. TMDB has no prices, so we rank by cost TYPE (free < included < pay-per-title).
+    l.map((p) => p.provider_name).slice(0, 3).join(", ");
+
   const bestWay =
     free.length > 0
       ? {
@@ -110,52 +106,54 @@ export default async function DownloadMoviePage({ params }: PageProps) {
               text: `${movie.title} isn’t free or on a subscription service in ${region}. You can rent or buy it on ${names(buyRent)}; check the store for the current price.`,
             }
           : null;
+
   const trailer =
     movie.videos?.results?.find(
       (v) => v.site === "YouTube" && v.type === "Trailer" && v.official,
-    ) ||
-    movie.videos?.results?.find(
-      (v) => v.site === "YouTube" && v.type === "Trailer",
-    );
+    ) || movie.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer");
+
   const trendingIndia = (await safe(getTrendingIndiaMovies(), []))
     .filter((m) => m.id !== movie.id)
     .slice(0, 6);
 
-  // CHANGED: only build the size table when the runtime is real.
-  // Previously this invented 120 min for unreleased films and published fake sizes.
   const hasRuntime = movie.runtime > 0;
+  const calcGb = (mbps: number) => (mbps * movie.runtime * 60) / 8 / 1000;
+  const storageNote = (gb: number) => {
+    const pct = Math.round((gb / 128) * 100);
+    return gb >= 24
+      ? `${pct}% of a 128 GB phone — tight on 64 GB`
+      : `${pct}% of a 128 GB phone`;
+  };
+
   const tiers = !hasRuntime
     ? []
     : [
-        { name: "4K Ultra HD (2160p)", codec: "Typically HEVC (H.265)", mbps: 12 },
-        { name: "Full HD (1080p)", codec: "Typically H.264 or HEVC", mbps: 5 },
-        { name: "HD (720p)", codec: "Typically H.264", mbps: 2.5 },
-        { name: "Mobile Offline (480p)", codec: "Typically H.264", mbps: 1 },
-      ].map((t) => ({
-        ...t,
-        gb: (t.mbps * movie.runtime * 60) / 8 / 1000,
-      }));
+        { name: "4K Ultra HD (2160p)", codec: "Typically HEVC (H.265)", mbps: 12, pirateMbps: 8 },
+        { name: "Full HD (1080p)", codec: "Typically H.264 or HEVC", mbps: 5, pirateMbps: 2.2 },
+        { name: "HD (720p)", codec: "Typically H.264", mbps: 2.5, pirateMbps: 1.1 },
+        { name: "Mobile Offline (480p)", codec: "Typically H.264", mbps: 1, pirateMbps: 0.55 },
+      ].map((t) => ({ ...t, gb: calcGb(t.mbps), pirateGb: calcGb(t.pirateMbps) }));
 
-  const audioLangs = movie.spoken_languages
-    .map((l) => l.english_name)
-    .filter(Boolean);
+  const audioLangs = movie.spoken_languages.map((l) => l.english_name).filter(Boolean);
   const officialLink = providers?.link || null;
 
   const poster = getImageUrl(movie.poster_path, "w342");
   const label = `${movie.title}${year ? ` (${year})` : ""}`;
 
-  // CHANGED: recommendations first, self/posterless removed
+  const director = movie.credits?.crew?.find((c) => c.job === "Director");
+  const topCast = (movie.credits?.cast ?? []).slice(0, 4);
+
+  const seenRec = new Set<number>();
   const related = [
     ...(movie.recommendations?.results ?? []),
     ...(movie.similar?.results ?? []),
   ]
-    .filter(
-      (rec, i, arr) =>
-        rec?.id &&
-        rec.id !== movie.id &&
-        rec.poster_path &&
-        arr.findIndex((r) => r.id === rec.id) === i,
-    )
+    .filter((rec) => {
+      if (!rec?.id || rec.id === movie.id || !rec.poster_path || seenRec.has(rec.id))
+        return false;
+      seenRec.add(rec.id);
+      return true;
+    })
     .sort((a, b) => {
       const aLang = a.original_language === movie.original_language ? 1 : 0;
       const bLang = b.original_language === movie.original_language ? 1 : 0;
@@ -168,10 +166,7 @@ export default async function DownloadMoviePage({ params }: PageProps) {
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-8">
       <JsonLd data={jsonLd} />
 
-      <nav
-        aria-label="Breadcrumb"
-        className="text-xs text-slate-400 flex items-center gap-2"
-      >
+      <nav aria-label="Breadcrumb" className="text-xs text-slate-400 flex items-center gap-2">
         <Link prefetch={false} href="/" className="hover:text-emerald-300">
           Home
         </Link>
@@ -180,15 +175,8 @@ export default async function DownloadMoviePage({ params }: PageProps) {
           Download
         </Link>
         <span aria-hidden="true">/</span>
-        <Link prefetch={false}
-          href={`/movie/${canonicalSlug}`}
-          className="hover:text-emerald-300"
-        >
-          {movie.title}
-        </Link>
-        <span aria-hidden="true">/</span>
         <span className="text-emerald-300" aria-current="page">
-          Download &amp; Technical Specs
+          {movie.title}
         </span>
       </nav>
 
@@ -207,11 +195,31 @@ export default async function DownloadMoviePage({ params }: PageProps) {
         )}
         <div className="space-y-3">
           <h1 className="text-2xl sm:text-4xl font-extrabold text-white">
-            Download {label} Full Movie — Official Offline &amp; 4K Options
+            {label} Download Full Movie — 480p, 720p, 1080p &amp; 4K
           </h1>
+
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="rounded-lg bg-emerald-500/15 border border-emerald-400/40 px-2.5 py-1 font-bold text-emerald-300">
+              480p · 720p · 1080p · 4K sizes
+            </span>
+            <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1 text-slate-200">
+              Official app links
+            </span>
+            {movie.runtime > 0 && (
+              <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1 text-slate-200">
+                {Math.floor(movie.runtime / 60)}h {movie.runtime % 60}m
+              </span>
+            )}
+            {facts.certification && (
+              <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1 text-slate-200">
+                {facts.certification}
+              </span>
+            )}
+          </div>
+
           <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
             {hasOfficial
-              ? `Want to download ${movie.title}? It is officially available in ${region} on ${[
+              ? `Download ${movie.title} in 480p, 720p, 1080p or 4K from ${[
                   ...free,
                   ...subscription,
                   ...buyRent,
@@ -219,45 +227,125 @@ export default async function DownloadMoviePage({ params }: PageProps) {
                   .map((p) => p.provider_name)
                   .filter((n, i, a) => a.indexOf(n) === i)
                   .slice(0, 5)
-                  .join(
-                    ", ",
-                  )}. Pick a platform below to download it for offline viewing in HD.`
+                  .join(", ")} — sizes below, so you know exactly how much data and space it costs.`
               : movie.status === "Released"
-                ? `${movie.title} has no official download, rental or purchase listing in ${region} yet. Check back after its digital release.`
+                ? `${movie.title} has no official download, rental or purchase listing in ${region} yet. The sizes below still apply once it lands.`
                 : `${movie.title} hasn’t been released digitally yet (status: ${movie.status}${movie.release_date ? `, release date ${movie.release_date}` : ""}), so there is nothing to download yet.`}
           </p>
-          <div className="flex flex-wrap gap-2 text-xs text-slate-300">
-            {movie.runtime > 0 && (
-              <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1">
-                {Math.floor(movie.runtime / 60)}h {movie.runtime % 60}m
-              </span>
-            )}
-            {facts.certification && (
-              <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1">
-                {facts.certification}
-              </span>
-            )}
-            {movie.genres.slice(0, 3).map((g) => (
-              <span
-                key={g.id}
-                className="rounded-lg bg-cyan-950/50 border border-cyan-500/25 px-2.5 py-1 text-cyan-200"
+          
+          {officialLink && (
+            <div className="flex flex-wrap gap-2">
+              <a
+                href="#sizes"
+                className="px-5 py-2.5 rounded-xl bg-[#0b1618] border border-emerald-400/35 text-emerald-200 text-sm font-semibold"
               >
-                {g.name}
-              </span>
-            ))}
-          </div>
-          {providers?.link && (
-            <a
-              href={providers.link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-sm shadow-[0_0_25px_rgba(16,185,129,0.3)]"
-            >
-              ⬇ Download from official sources ↗
-            </a>
+                Sizes ↓
+              </a>
+              <a
+                href={officialLink}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-sm shadow-[0_0_25px_rgba(16,185,129,0.3)]"
+              >
+                ⬇ Open official app ↗
+              </a>
+            </div>
           )}
         </div>
       </header>
+
+      {hasRuntime && (
+        <section
+          id="sizes"
+          aria-labelledby="specs-heading"
+          className="rounded-2xl bg-[#091112] border border-emerald-500/20 overflow-hidden scroll-mt-6"
+        >
+          <div className="p-5 border-b border-emerald-500/15">
+            <h2 id="specs-heading" className="text-lg font-bold text-white">
+              {movie.title} download size by quality — 480p, 720p, 1080p and 4K
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Runtime: {movie.runtime} min
+              {audioLangs.length > 0 && ` • Audio: ${audioLangs.join(", ")}`}
+            </p>
+          </div>
+          <ul className="divide-y divide-emerald-500/10">
+            {tiers.map((t) => (
+              <li
+                key={t.name}
+                className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div>
+                  <p className="font-semibold text-emerald-300">{t.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {t.codec} • ~{t.mbps} Mbps
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <span className="inline-block rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1 text-xs font-mono text-slate-200">
+                      ~{t.gb.toFixed(1)} GB
+                    </span>
+                    <p className="text-[11px] text-slate-500 mt-1">{storageNote(t.gb)}</p>
+                  </div>
+                  {officialLink ? (
+                    <a
+                      href={officialLink}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs whitespace-nowrap"
+                    >
+                      Download ↗
+                    </a>
+                  ) : (
+                    <span className="px-4 py-2 rounded-xl border border-slate-700 text-slate-500 text-xs whitespace-nowrap">
+                      Not listed yet
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <div className="p-4 sm:p-5 border-t border-emerald-500/10 space-y-3">
+            <h3 className="text-sm font-bold text-white">
+              Free &quot;download&quot; sites vs the official app
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="text-left text-slate-400">
+                    <th scope="col" className="py-1.5 pr-3 font-semibold">Quality</th>
+                    <th scope="col" className="py-1.5 pr-3 font-semibold">Free sites</th>
+                    <th scope="col" className="py-1.5 font-semibold">Official app</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tiers.map((t) => (
+                    <tr key={t.name} className="border-t border-emerald-500/10">
+                      <th scope="row" className="py-1.5 pr-3 text-left font-medium text-slate-300">
+                        {t.name.replace(/\s*\(.*\)/, "")}
+                      </th>
+                      <td className="py-1.5 pr-3 text-slate-400">
+                        ~{t.pirateGb.toFixed(1)} GB
+                      </td>
+                      <td className="py-1.5 text-emerald-300 font-semibold">
+                        ~{t.gb.toFixed(1)} GB
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Free sites compress hard — same quality label, much lower bitrate and more
+              artefacts. Official files are bigger because the bitrate is real. Sizes are
+              estimates from runtime and typical bitrates; actual quality offered depends on
+              the platform, your plan and your device.
+            </p>
+          </div>
+        </section>
+      )}
 
       {bestWay && (
         <section
@@ -273,15 +361,10 @@ export default async function DownloadMoviePage({ params }: PageProps) {
           <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
             Cheapest way to watch
           </p>
-          <h2
-            id="best-heading"
-            className="text-lg sm:text-xl font-extrabold text-white mt-1"
-          >
+          <h2 id="best-heading" className="text-lg sm:text-xl font-extrabold text-white mt-1">
             {bestWay.title}
           </h2>
-          <p className="text-sm text-slate-200 mt-1 leading-relaxed">
-            {bestWay.text}
-          </p>
+          <p className="text-sm text-slate-200 mt-1 leading-relaxed">{bestWay.text}</p>
         </section>
       )}
 
@@ -293,15 +376,19 @@ export default async function DownloadMoviePage({ params }: PageProps) {
           <h2 id="options-heading" className="text-lg font-bold text-white">
             Where to download {movie.title} ({region})
           </h2>
+          <p className="text-xs text-slate-400 -mt-3">
+            Downloads expire after about 30 days on most services and must be finished
+            within 48 hours of starting. Plan around that.
+          </p>
           {[
             {
               title: "Watch free (with ads)",
-              note: "No payment needed. Whether offline download is offered depends on the app.",
+              note: "No payment needed. Offline download depends on the app.",
               list: free,
             },
             {
               title: "Included with a subscription",
-              note: "Use the in-app Download button for offline viewing (availability set by the service).",
+              note: "Use the in-app Download button (availability set by the service).",
               list: subscription,
             },
             {
@@ -313,9 +400,7 @@ export default async function DownloadMoviePage({ params }: PageProps) {
             .filter((g) => g.list.length > 0)
             .map((g) => (
               <div key={g.title}>
-                <h3 className="text-sm font-semibold text-emerald-300">
-                  {g.title}
-                </h3>
+                <h3 className="text-sm font-semibold text-emerald-300">{g.title}</h3>
                 <p className="text-xs text-slate-400 mb-2">{g.note}</p>
                 <ul className="flex flex-wrap gap-2">
                   {g.list.map((p) => {
@@ -339,11 +424,14 @@ export default async function DownloadMoviePage({ params }: PageProps) {
                             {p.provider_name.slice(0, 2).toUpperCase()}
                           </span>
                         )}
-                        <span>{p.provider_name}</span>
-                        {officialLink && (
-                          <span aria-hidden="true" className="text-emerald-400">
-                            ↗
+                        <span className="flex flex-col">
+                          <span>{p.provider_name}</span>
+                          <span className="text-[10px] text-slate-500">
+                            {OFFLINE_LABEL[profileFor(p.provider_id).offline]}
                           </span>
+                        </span>
+                        {officialLink && (
+                          <span aria-hidden="true" className="text-emerald-400">↗</span>
                         )}
                       </>
                     );
@@ -371,69 +459,82 @@ export default async function DownloadMoviePage({ params }: PageProps) {
               </div>
             ))}
           <p className="text-xs text-slate-500">
-            Data from TMDB / JustWatch; it can lag behind real catalogues.
-            FlickVerse doesn’t host or distribute video files.
+            Data from TMDB / JustWatch; it can lag behind real catalogues. FlickVerse
+            doesn’t host or distribute video files.
           </p>
         </section>
       )}
       <AdBanner />
 
-      {/* CHANGED: hidden entirely when runtime is unknown */}
-      {hasRuntime && (
-        <section
-          aria-labelledby="specs-heading"
-          className="rounded-2xl bg-[#091112] border border-emerald-500/20 overflow-hidden"
-        >
-          <div className="p-5 border-b border-emerald-500/15">
-            <h2 id="specs-heading" className="text-lg font-bold text-white">
-              Download quality &amp; estimated file size
-            </h2>
-            <p className="text-xs text-slate-400 mt-1">
-              Runtime: {movie.runtime} min
-              {audioLangs.length > 0 &&
-                ` • Audio/languages: ${audioLangs.join(", ")}`}
-            </p>
-          </div>
-          <ul className="divide-y divide-emerald-500/10">
-            {tiers.map((t) => (
-              <li
-                key={t.name}
-                className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      <section aria-labelledby="how-heading" className="max-w-3xl space-y-3">
+        <h2 id="how-heading" className="text-xl font-bold text-white">
+          How to download {movie.title} safely
+        </h2>
+        <ol className="list-decimal pl-5 space-y-1.5 text-sm text-slate-300 leading-relaxed">
+          <li>Check the size table above and pick a quality your phone can hold.</li>
+          <li>Choose an official platform from the list above.</li>
+          <li>
+            Open its app (downloads are normally app-only) and search for “{movie.title}”.
+          </li>
+          <li>
+            Tap <strong className="text-slate-100">Download</strong> (subscription) or
+            buy/rent it first, then watch offline from the Downloads tab.
+          </li>
+        </ol>
+        <p className="text-xs text-slate-500">
+          Platform-wise steps:{" "}
+          <Link href="/download/how-to-download-on-jiohotstar" className="text-emerald-400 hover:underline">
+            JioHotstar
+          </Link>
+          {", "}
+          <Link href="/download/how-to-download-on-netflix" className="text-emerald-400 hover:underline">
+            Netflix
+          </Link>
+          {", "}
+          <Link href="/download/how-to-download-on-prime-video" className="text-emerald-400 hover:underline">
+            Prime Video
+          </Link>
+          . Downloads stay inside the app — there is no file to move to your PC.
+        </p>
+      </section>
+
+      {(movie.overview || director) && (
+        <section aria-labelledby="about-heading" className="max-w-3xl space-y-2">
+          <h2 id="about-heading" className="text-xl font-bold text-white">
+            About {label}
+          </h2>
+          {movie.overview && (
+            <p className="text-sm text-slate-300 leading-relaxed">{movie.overview}</p>
+          )}
+          {director && (
+            <p className="text-sm text-slate-400">
+              Directed by{" "}
+              <Link
+                prefetch={false}
+                href={`/person/${createSlug(director.name, director.id)}`}
+                className="text-emerald-300 hover:underline"
               >
-                <div>
-                  <p className="font-semibold text-emerald-300">{t.name}</p>
-                  <p className="text-xs text-slate-400">
-                    {t.codec} • ~{t.mbps} Mbps
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="rounded-lg bg-[#0d181a] border border-slate-700 px-2.5 py-1 text-xs font-mono text-slate-200">
-                    ~{t.gb.toFixed(1)} GB
-                  </span>
-                  {officialLink ? (
-                    <a
-                      href={officialLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs"
-                    >
-                      Official sources ↗
-                    </a>
-                  ) : (
-                    <span className="px-4 py-2 rounded-xl border border-slate-700 text-slate-500 text-xs">
-                      Not listed yet
+                {director.name}
+              </Link>
+              {topCast.length > 0 && (
+                <>
+                  {" "}· Starring{" "}
+                  {topCast.map((c, i) => (
+                    <span key={c.id}>
+                      {i > 0 && (i === topCast.length - 1 ? " and " : ", ")}
+                      <Link
+                        prefetch={false}
+                        href={`/person/${createSlug(c.name, c.id)}`}
+                        className="text-emerald-300 hover:underline"
+                      >
+                        {c.name}
+                      </Link>
                     </span>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-          <p className="p-4 sm:px-5 text-[11px] text-slate-500 border-t border-emerald-500/10">
-            Sizes are estimates calculated from the runtime and typical streaming
-            bitrates. The qualities actually offered (many apps cap downloads
-            below 4K) depend on the platform, your plan and your device, and are
-            not listed by TMDB.
-          </p>
+                  ))}
+                </>
+              )}
+            </p>
+          )}
         </section>
       )}
 
@@ -445,31 +546,6 @@ export default async function DownloadMoviePage({ params }: PageProps) {
           <TrailerEmbed videoId={trailer.key} title={trailer.name} />
         </section>
       )}
-
-      <section aria-labelledby="how-heading" className="max-w-3xl space-y-3">
-        <h2 id="how-heading" className="text-xl font-bold text-white">
-          How to download {movie.title} safely
-        </h2>
-        <ol className="list-decimal pl-5 space-y-1.5 text-sm text-slate-300 leading-relaxed">
-          <li>Choose an official platform from the list above.</li>
-          <li>
-            Open its app (downloads are normally app-only) and search for “
-            {movie.title}”.
-          </li>
-          <li>
-            Tap <strong className="text-slate-100">Download</strong>{" "}
-            (subscription) or buy/rent it first.
-          </li>
-          <li>
-            Pick a quality that suits your storage, then watch offline from the
-            app’s Downloads tab.
-          </li>
-        </ol>
-        <p className="text-xs text-slate-500">
-          Avoid sites offering “free HD download” links: they are pirated copies
-          and a common source of malware.
-        </p>
-      </section>
 
       <StreamingAvailability
         movieTitle={movie.title}
@@ -498,9 +574,7 @@ export default async function DownloadMoviePage({ params }: PageProps) {
                   +
                 </span>
               </summary>
-              <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-                {f.a}
-              </p>
+              <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">{f.a}</p>
             </details>
           ))}
         </div>
@@ -509,10 +583,9 @@ export default async function DownloadMoviePage({ params }: PageProps) {
       {related.length > 0 && (
         <section aria-labelledby="more-heading">
           <h2 id="more-heading" className="text-xl font-bold text-white mb-4">
-            Movies like {movie.title}
+            Download sizes for similar movies
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
-            {/* CHANGED: createDownloadSlug, was createSlug (every link 301'd) */}
             {related.map((rec) => (
               <MovieCard
                 key={rec.id}
@@ -529,7 +602,7 @@ export default async function DownloadMoviePage({ params }: PageProps) {
           <h2 id="trend-heading" className="text-xl font-bold text-white mb-4">
             Trending in India this week
           </h2>
-          <div className="grid grid-cols-2 sm:text-3xl md:grid-cols-6 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
             {trendingIndia.map((m) => (
               <MovieCard
                 key={m.id}
@@ -542,13 +615,15 @@ export default async function DownloadMoviePage({ params }: PageProps) {
       )}
 
       <div className="flex flex-wrap gap-3">
-        <Link prefetch={false}
+        <Link
+          prefetch={false}
           href={`/movie/${canonicalSlug}`}
           className="px-5 py-2.5 rounded-xl bg-[#0b1618] border border-emerald-400/35 text-emerald-200 text-sm font-semibold"
         >
           ← Cast, Trailer &amp; Details
         </Link>
-        <Link prefetch={false}
+        <Link
+          prefetch={false}
           href={`/watch/${canonicalSlug}`}
           className="px-5 py-2.5 rounded-xl bg-[#0b1618] border border-slate-700 text-slate-200 text-sm font-semibold"
         >

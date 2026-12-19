@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
@@ -60,6 +61,8 @@ export const metadata: Metadata = {
     locale: "en_IN",
   },
   twitter: { card: "summary_large_image" },
+  // NEW: AdSense ownership verification.
+  other: { "google-adsense-account": "ca-pub-8281656949448841" },
 };
 
 const organizationJsonLd = {
@@ -87,6 +90,8 @@ export default function RootLayout({
           crossOrigin="anonymous"
         />
         <link rel="dns-prefetch" href="https://image.tmdb.org" />
+        {/* NEW: warm up the ad host so the first ad request is not a cold connection. */}
+        <link rel="preconnect" href="https://pagead2.googlesyndication.com" />
       </head>
       <body
         className={`${jakarta.className} min-h-screen flex flex-col antialiased`}
@@ -105,6 +110,13 @@ export default function RootLayout({
         <NativeBanner className="mt-10" />
         <Footer />
         <Popunder />
+        {/* NEW: AdSense loader. afterInteractive keeps it off the LCP path. */}
+        <Script
+          async
+          src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8281656949448841"
+          crossOrigin="anonymous"
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

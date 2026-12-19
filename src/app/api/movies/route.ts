@@ -47,26 +47,48 @@ function pick(value: string | null, re: RegExp): string {
 }
 
 export async function GET(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  // CHANGED: cf-connecting-ip is set by Cloudflare and needs no parsing. Fall back for local dev.
+  const ip =
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+
   if (rateLimited(ip)) {
-    return NextResponse.json({ results: [], error: "Too many requests" }, { status: 429, headers: { "Retry-After": "60" } });
+    return NextResponse.json(
+      { results: [], error: "Too many requests" },
+      // CHANGED: don't let a 429 get cached.
+      {
+        status: 429,
+        headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+      },
+    );
   }
 
   const sp = req.nextUrl.searchParams;
-  const page = Math.min(500, Math.max(1, Math.floor(Number(sp.get("page"))) || 1)); // TMDB max page = 500
+  const page = Math.min(
+    500,
+    Math.max(1, Math.floor(Number(sp.get("page"))) || 1),
+  ); // TMDB max page = 500
   const type = sp.get("type") || "";
   const q = (sp.get("q") || "").trim().slice(0, 100);
-  const industry = INDUSTRIES.has(sp.get("industry") || "") ? (sp.get("industry") as string) : "";
+  const industry = INDUSTRIES.has(sp.get("industry") || "")
+    ? (sp.get("industry") as string)
+    : "";
   const genre = pick(sp.get("genre"), RE_GENRE);
   const year = pick(sp.get("year"), RE_YEAR);
   const decade = pick(sp.get("decade"), RE_DECADE);
   const lang = pick(sp.get("lang"), RE_LANG);
   const ott = pick(sp.get("ott"), RE_OTT);
-  const sort = SORTS.has(sp.get("sort") || "") ? (sp.get("sort") as string) : "";
+  const sort = SORTS.has(sp.get("sort") || "")
+    ? (sp.get("sort") as string)
+    : "";
   const category = (sp.get("category") || "").slice(0, 30);
   const sortBy = sort === "rating" ? "vote_average.desc" : "popularity.desc";
 
-  const cacheHeaders = { "Cache-Control": "public, s-maxage=900, stale-while-revalidate=3600" };
+  // CHANGED: 3600 to match next.config.ts, so the two don't fight.
+  const cacheHeaders = {
+    "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+  };
 
   try {
     if (type === "trending-tv") {
@@ -78,12 +100,18 @@ export async function GET(req: NextRequest) {
         vote_average: s.vote_average || 0,
         media_type: "tv" as const,
       }));
-      return NextResponse.json({ results: tv, page: 1 }, { headers: cacheHeaders });
+      return NextResponse.json(
+        { results: tv, page: 1 },
+        { headers: cacheHeaders },
+      );
     }
 
     if (type === "trending-movies") {
       const movies = (await getTrendingIndiaMovies(1)).slice(0, 10);
-      return NextResponse.json({ results: movies, page: 1 }, { headers: cacheHeaders });
+      return NextResponse.json(
+        { results: movies, page: 1 },
+        { headers: cacheHeaders },
+      );
     }
 
     let results: TmdbMovieSummary[] = [];
@@ -91,13 +119,29 @@ export async function GET(req: NextRequest) {
     if (q) {
       results = (await searchMovies(q, page)).results;
     } else if (industry === "bollywood") {
-      results = (await discoverMovies({ originCountry: "IN", lang: "hi", year, sortBy, page })).results;
+      results = (
+        await discoverMovies({
+          originCountry: "IN",
+          lang: "hi",
+          year,
+          sortBy,
+          page,
+        })
+      ).results;
     } else if (industry === "south") {
-      results = (await discoverMovies({ originCountry: "IN", lang: "ta|te|ml|kn", sortBy, page })).results;
+      results = (
+        await discoverMovies({
+          originCountry: "IN",
+          lang: "ta|te|ml|kn",
+          sortBy,
+          page,
+        })
+      ).results;
     } else if (industry === "hollywood") {
       results = (await discoverMovies({ lang: "en", sortBy, page })).results;
     } else if (ott) {
-      results = (await discoverMovies({ ottProviderId: ott, sortBy, page })).results;
+      results = (await discoverMovies({ ottProviderId: ott, sortBy, page }))
+        .results;
     } else if (category === "now-playing" || category === "now-playing-in") {
       results = await getNowPlayingMovies("IN", page);
     } else if (category === "upcoming" || category === "upcoming-in") {
@@ -125,6 +169,10 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error("[api/movies] upstream failure:", describeError(err));
     // 502: the problem is the upstream (TMDB), not this server or the caller.
-    return NextResponse.json({ results: [], page, error: "Upstream unavailable" }, { status: 502 });
+    return NextResponse.json(
+      { results: [], page, error: "Upstream unavailable" },
+      // CHANGED: a cached 502 would outlive the outage.
+      { status: 502, headers: { "Cache-Control": "no-store" } },
+    );
   }
 }

@@ -5,7 +5,17 @@ import { GENRES } from "@/lib/editorial";
 import { buildPageMetadata } from "@/lib/seo";
 import { DownloadListing } from "@/components/DownloadListing";
 
-export const revalidate = 1800;
+// CHANGED: a download listing changes when the catalogue changes, not every 30 minutes.
+export const revalidate = 86400;
+
+// NEW: fixed genre key set, prerendered at build.
+export async function generateStaticParams() {
+  return Object.keys(GENRES).map((slug) => ({ slug }));
+}
+
+// NEW: unknown genre 404s without a render.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

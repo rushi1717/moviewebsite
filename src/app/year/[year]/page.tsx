@@ -7,13 +7,27 @@ import { InfiniteMovieGrid } from "@/components/InfiniteMovieGrid";
 
 export const revalidate = 3600;
 
+// NEW: single source of truth for the archive bounds, shared by validation and prerendering.
+const MIN_YEAR = 1950;
+const maxYear = () => new Date().getUTCFullYear() + 2;
+
+// NEW: the year range is deterministic, so every archive page is prerendered at build.
+export async function generateStaticParams() {
+  const last = maxYear();
+  const years: { year: string }[] = [];
+  for (let y = MIN_YEAR; y <= last; y++) years.push({ year: String(y) });
+  return years;
+}
+
+// NEW: /year/1949 and /year/9999 404 from the prerender manifest, no render.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ year: string }> };
 
 function validYear(year: string): number | null {
   if (!/^\d{4}$/.test(year)) return null;
   const n = Number(year);
-  const max = new Date().getUTCFullYear() + 2;
-  return n >= 1950 && n <= max ? n : null;
+  return n >= MIN_YEAR && n <= maxYear() ? n : null;
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
@@ -36,7 +50,7 @@ export default async function YearPage({ params }: PageProps) {
 
   const thisYear = new Date().getUTCFullYear();
   const nearbyYears = [numericYear - 2, numericYear - 1, numericYear, numericYear + 1].filter(
-    (y) => y >= 1950 && y <= thisYear + 2,
+    (y) => y >= MIN_YEAR && y <= thisYear + 2,
   );
   const top = results.slice(0, 3).map((m) => m.title);
   const tense = numericYear > thisYear ? "are scheduled for" : numericYear === thisYear ? "are releasing in" : "came out in";

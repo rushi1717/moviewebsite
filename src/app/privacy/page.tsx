@@ -3,6 +3,9 @@ import Link from "next/link";
 import { buildPageMetadata } from "@/lib/seo";
 import { CONTACT_EMAIL, SITE_NAME } from "@/lib/site";
 
+// CHANGED: static legal copy, no runtime render.
+export const dynamic = "force-static";
+
 export const metadata: Metadata = buildPageMetadata({
   title: "Privacy Policy",
   description: "How FlickVerse handles your data: no accounts, a device-only watchlist, and limited third-party requests.",

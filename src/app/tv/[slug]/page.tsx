@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { notFound, permanentRedirect } from "next/navigation";
-import { getTvDetails, getSimilarTv, isTmdbNotFound, safe, type TmdbTvSummary } from "@/lib/tmdb";
+import { getTvDetails, getSimilarTv, getTrendingTv, isTmdbNotFound, safe, type TmdbTvSummary } from "@/lib/tmdb";
 import { getImageUrl } from "@/lib/image";
 import { extractIdFromSlug, createSlug } from "@/lib/slug";
 import { SITE_URL } from "@/lib/site";
@@ -10,6 +10,16 @@ import { truncate } from "@/lib/seo";
 import { JsonLd } from "@/components/JsonLd";
 
 export const revalidate = 3600;
+
+// NEW: prerender the current trending series so the most-crawled ones cost no render.
+// The TV catalogue is unbounded, so this is a bounded seed list, not an exhaustive one.
+export async function generateStaticParams() {
+  const shows = await safe(getTrendingTv(), [] as TmdbTvSummary[]);
+  return shows.slice(0, 60).map((s) => ({ slug: createSlug(s.name, s.id) }));
+}
+
+// NEW: explicitly keep on-demand rendering for every series not in the seed list.
+export const dynamicParams = true;
 
 type PageProps = { params: Promise<{ slug: string }> };
 

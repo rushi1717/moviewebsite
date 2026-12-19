@@ -8,6 +8,14 @@ import { InfiniteMovieGrid } from "@/components/InfiniteMovieGrid";
 
 export const revalidate = 1800;
 
+// NEW: fixed language key set, prerendered at build with no TMDB call.
+export async function generateStaticParams() {
+  return Object.keys(LANGUAGES).map((slug) => ({ slug }));
+}
+
+// NEW: unknown language 404s from the prerender manifest.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

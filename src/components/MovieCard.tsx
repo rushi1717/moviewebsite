@@ -19,14 +19,17 @@ export function MovieCard({
   /** Override the link target (e.g. `/download/<slug>`). Defaults to the movie page. */
   href?: string;
 }) {
-  const slug = createSlug(movie.title, movie.id);
+  // CHANGED: only build a slug when the caller didn't supply a target — the download
+  // pages pass createDownloadSlug() and this used to compute an unused slug for all 60 cards.
+  const target = href || `/movie/${createSlug(movie.title, movie.id)}`;
   const poster = getImageUrl(movie.poster_path, "w342");
   const year = movie.release_date ? movie.release_date.slice(0, 4) : "TBA";
   const rating = movie.vote_average > 0 ? movie.vote_average.toFixed(1) : null;
 
   return (
-    <Link prefetch={false}
-      href={href || `/movie/${slug}`}
+    <Link
+      prefetch={false}
+      href={target}
       className="group relative flex flex-col rounded-xl bg-[#091112] border border-emerald-500/15 hover:border-emerald-400/50 overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_12px_32px_-8px_rgba(16,185,129,0.25)]"
     >
       <div className="relative aspect-[2/3] w-full bg-[#0d1719] overflow-hidden">

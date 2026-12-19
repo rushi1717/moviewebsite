@@ -5,7 +5,17 @@ import { LANGUAGES } from "@/lib/editorial";
 import { buildPageMetadata } from "@/lib/seo";
 import { DownloadListing } from "@/components/DownloadListing";
 
-export const revalidate = 1800;
+// CHANGED: download listings do not need a 30-minute refresh.
+export const revalidate = 86400;
+
+// NEW: fixed language key set, prerendered at build.
+export async function generateStaticParams() {
+  return Object.keys(LANGUAGES).map((slug) => ({ slug }));
+}
+
+// NEW: unknown language 404s without a render.
+export const dynamicParams = false;
+
 type PageProps = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

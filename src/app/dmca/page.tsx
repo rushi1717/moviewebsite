@@ -3,6 +3,9 @@ import Link from "next/link";
 import { buildPageMetadata } from "@/lib/seo";
 import { CONTACT_EMAIL, SITE_NAME } from "@/lib/site";
 
+// CHANGED: static legal copy, no runtime render.
+export const dynamic = "force-static";
+
 export const metadata: Metadata = buildPageMetadata({
   title: "Disclaimer & DMCA Notice",
   description: "FlickVerse does not host video files. How rights holders can report a catalogue entry for review.",

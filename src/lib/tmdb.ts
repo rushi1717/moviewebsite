@@ -11,8 +11,8 @@ const TMDB_BASE = (
   process.env.TMDB_API_BASE || "https://api.themoviedb.org/3"
 ).replace(/\/$/, "");
 
-// CHANGED: 8s x 3 attempts held the invocation far too long on a 10ms CPU budget.
-// A stale ISR page beats a slow render, so fail fast.
+// 8s x 3 attempts held the invocation far too long on a 10ms CPU budget.
+// A stale page beats a slow render, so fail fast.
 const REQUEST_TIMEOUT_MS = 4000;
 const MAX_ATTEMPTS = 2;
 
@@ -100,7 +100,6 @@ export interface TmdbMovieDetail extends TmdbMovieSummary {
   similar: {
     results: TmdbMovieSummary[];
   };
-  // CHANGED: indentation fixed
   recommendations: {
     results: TmdbMovieSummary[];
   };
@@ -192,7 +191,8 @@ export function describeError(err: unknown): string {
 
 // Last successful response per request. Used only if TMDB is unreachable.
 const lastGood = new Map<string, unknown>();
-const LAST_GOOD_LIMIT = 30;
+// CHANGED: 30 -> 10. Each entry holds a full payload, often 100-300 KB.
+const LAST_GOOD_LIMIT = 10;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -488,7 +488,7 @@ export const getPersonDetails = cache(
     tmdbFetch<TmdbPersonDetail>(`/person/${id}`, {}, 86400),
 );
 
-// NEW: used by person/[slug] generateStaticParams.
+// Used by person/[slug] generateStaticParams.
 export async function getPopularPeople(page = 1): Promise<TmdbPersonSummary[]> {
   const data = await tmdbFetch<{ results?: TmdbPersonSummary[] }>(
     "/person/popular",
@@ -514,7 +514,8 @@ export async function getPersonMovieCredits(
       return true;
     })
     .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
-    .slice(0, 18);
+    // CHANGED: 18 -> 12. Six fewer cards and twelve fewer srcset builds per person page.
+    .slice(0, 12);
 }
 
 /* ------------------------------------------------------------------ */

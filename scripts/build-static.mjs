@@ -2,9 +2,9 @@
 /**
  * Builds the weekly "static snapshot" of FlickVerse.
  *
- * Run it AFTER `npx opennextjs-cloudflare build` and BEFORE `npx opennextjs-cloudflare deploy`.
+ * Run it AFTER `opennextjs-cloudflare build` and BEFORE the upload.
  *
- *   1. starts the freshly built site locally (`next start`)
+ *   1. starts the freshly built site locally
  *   2. decides which pages to pre-build (pinned + sitemap pages + popular TMDB movies)
  *   3. saves each page's HTML into .open-next/assets/_static/...
  *
@@ -14,24 +14,32 @@
  * automatically the next time this runs.
  *
  * Settings (environment variables, all optional):
- *   STATIC_MAX_MOVIES   popular movies to add (each gives 3 pages: movie, watch, download)  default 600
- *   STATIC_MAX_PAGES    hard cap on total pages                                          default 6000
- *   STATIC_CONCURRENCY  parallel page renders                                            default 5
+ *   STATIC_MAX_MOVIES   popular movies to add (each gives 3 pages: movie, watch, download)  default 300
+ *   STATIC_MAX_PAGES    hard cap on total pages                                          default 3000
+ *   STATIC_CONCURRENCY  parallel page renders                                            default 3
  *   STATIC_PORT         local port used while crawling                                   default 3100
  *   STATIC_OUT          output folder                                    default .open-next/assets/_static
  * Needs TMDB_API_READ_ACCESS_TOKEN (or TMDB_API_KEY), same as the site itself.
  */
 import { spawn } from "node:child_process";
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
+
+/* NEW: Node does not read .env files. Load the same ones Next loads, without overriding real env. */
+for (const file of [".env.local", ".env.production", ".env"]) {
+  try {
+    process.loadEnvFile(file);
+  } catch {}
+}
 
 const PORT = Number(process.env.STATIC_PORT || 3100);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const OUT_DIR = process.env.STATIC_OUT || ".open-next/assets/_static";
-const MAX_MOVIES = Number(process.env.STATIC_MAX_MOVIES || 600);
-const MAX_PAGES = Number(process.env.STATIC_MAX_PAGES || 6000);
-const CONCURRENCY = Number(process.env.STATIC_CONCURRENCY || 5);
+const MAX_MOVIES = Number(process.env.STATIC_MAX_MOVIES || 300);
+const MAX_PAGES = Number(process.env.STATIC_MAX_PAGES || 3000);
+const CONCURRENCY = Number(process.env.STATIC_CONCURRENCY || 3);
 const MIN_OK_RATIO = 0.6; // below this the job fails, so a broken snapshot is never deployed
 const TMDB = (process.env.TMDB_API_BASE || "https://api.themoviedb.org/3").replace(/\/$/, "");
 
@@ -127,11 +135,21 @@ async function collectMovies() {
 
 /* ------------------------------ Server ------------------------------ */
 
+/**
+ * Spawn the Next CLI through `node` instead of the `npx` shim. On Windows `npx` is a .cmd file
+ * and bare spawn() cannot find it (ENOENT); this needs no PATH lookup and no shell.
+ */
 function startServer() {
-  const child = spawn("npx", ["next", "start", "-p", String(PORT), "-H", "127.0.0.1"], {
+  const require = createRequire(import.meta.url);
+  const nextPkg = require.resolve("next/package.json");
+  const nextBin = path.join(path.dirname(nextPkg), "dist", "bin", "next");
+
+  const child = spawn(process.execPath, [nextBin, "start", "-p", String(PORT), "-H", "127.0.0.1"], {
     stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
     env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", NODE_ENV: "production" },
   });
+  child.on("error", (e) => log("server spawn failed:", e.message));
   child.stdout.on("data", () => {});
   child.stderr.on("data", (d) => {
     const s = String(d);
@@ -187,22 +205,31 @@ function fileFor(p) {
   return path.join(OUT_DIR, p === "/" ? "index.html" : `${p.replace(/^\//, "")}.html`);
 }
 
+/**
+ * CHANGED: follow redirects and key the file off `res.url`, not off the requested path.
+ * A non-canonical slug answers 308, and the canonical destination is what belongs in the
+ * snapshot — that also avoids depending on a Location header that is not always readable.
+ */
 async function snapshot(p) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch(ORIGIN + p, {
-        redirect: "manual",
+        redirect: "follow",
         headers: { "user-agent": "FlickVerse-static-builder", accept: "text/html" },
         signal: AbortSignal.timeout(90000),
       });
+
       if (res.status !== 200) return { ok: false, why: `status ${res.status}` };
       if (!(res.headers.get("content-type") || "").includes("text/html")) return { ok: false, why: "not html" };
+
+      const finalPath = normalise(new URL(res.url).pathname);
       const html = await res.text();
       if (html.length < 2000 || !html.includes("</html>")) return { ok: false, why: "incomplete html" };
-      const file = fileFor(p);
+
+      const file = fileFor(finalPath);
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, html);
-      return { ok: true, bytes: html.length };
+      return { ok: true, path: finalPath, bytes: html.length };
     } catch (e) {
       if (attempt === 1) return { ok: false, why: e.message };
       await sleep(1500);
@@ -221,6 +248,10 @@ async function main() {
   try {
     log("starting local server on port", PORT);
     await waitForServer();
+
+    if (!process.env.TMDB_API_READ_ACCESS_TOKEN && !process.env.TMDB_API_KEY) {
+      log("WARNING: no TMDB credentials found — movie pages will not be added to the snapshot");
+    }
 
     const [pinned, fromSitemap, movies] = await Promise.all([pinnedPaths(), sitemapPaths(), collectMovies()]);
     log(`pinned: ${pinned.length}, sitemap: ${fromSitemap.length}, popular movies: ${movies.length}`);
@@ -254,7 +285,9 @@ async function main() {
         const p = pages[next++];
         const r = await snapshot(p);
         done++;
-        if (r.ok) { okCount++; bytes += r.bytes; saved.push(p); } else failed.push(`${p} (${r.why})`);
+        // Record where the page actually landed, not where we asked for it.
+        if (r.ok) { okCount++; bytes += r.bytes; saved.push(r.path); }
+        else failed.push(`${p} (${r.why})`);
         if (done % 100 === 0) log(`${done}/${pages.length} done, ${okCount} saved, ${Math.round((Date.now() - started) / 1000)}s`);
       }
     }
